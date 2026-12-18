@@ -1,4 +1,4 @@
-const CACHE_NAME = 'invoice-scanner-shell-v2';
+const CACHE_NAME = 'invoice-scanner-shell-v3';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -39,7 +39,7 @@ self.addEventListener('fetch', (event) => {
             }
             return response;
           })
-          .catch(() => caches.match('/index.html').then((cached) => cached || caches.match('/')))
+          .catch(() => caches.match('/').then((cached) => cached || caches.match('/index.html')))
       );
       return;
     }

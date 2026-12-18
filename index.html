@@ -161,6 +161,7 @@
       <button type="button" id="simpleCamera" class="w-full rounded-xl bg-blue-700 text-white font-bold py-5">📷 CHỤP HÓA ĐƠN</button>
       <button type="button" id="simpleFiles" class="w-full rounded-xl border-2 border-blue-300 text-blue-800 font-bold py-3">🖼 CHỌN ẢNH CÓ SẴN</button>
       <div class="rounded-xl bg-slate-50 p-3" role="status" aria-live="polite"><p id="simpleStatus" class="text-lg font-semibold">Chụp hoặc chọn ảnh để bắt đầu.</p><p id="simpleTotal" class="text-2xl font-bold text-blue-800">0 đ</p><p id="simpleWarning" class="text-amber-800 font-medium"></p></div>
+      <button type="button" id="pauseSimple" hidden class="w-full rounded-xl border-2 border-blue-300 text-blue-800 font-bold">Tạm dừng quét</button>
       <button type="button" id="simpleRetry" hidden class="w-full rounded-xl bg-amber-100 text-amber-900 font-bold">QUÉT LẠI ẢNH LỖI</button>
       <button type="button" id="simpleRescan" hidden class="w-full rounded-xl border-2 border-blue-300 text-blue-800 font-bold">QUÉT LẠI TẤT CẢ ẢNH</button>
       <button type="button" id="simpleReview" class="w-full rounded-xl border-2 border-slate-300 font-bold">Xem và sửa kết quả</button>
@@ -249,6 +250,7 @@
         <span id="btnScanText">Quét Hóa Đơn</span>
       </button>
 
+      <button type="button" id="pauseAdvanced" hidden class="mt-3 w-full min-h-[44px] rounded-xl border-2 border-blue-300 text-blue-800 font-bold">Tạm dừng quét</button>
       <!-- Progress Bar -->
       <div id="progress" class="mt-3.5 hidden">
         <div class="flex items-center justify-between text-xs font-semibold text-slate-600 mb-1">
@@ -526,7 +528,12 @@
       [/\bkit[\s-]*kat\b/giu, 'KitKat'],
       [/\bcosy\b/giu, 'Cosy'],
       [/\bafc\b/giu, 'AFC'],
-      [/\bvinamilk\b/giu, 'Vinamilk']
+      [/\bvinamilk\b/giu, 'Vinamilk'],
+      [/\bpillows\b/giu, 'Pillows'],
+      [/\bmarshies\b/giu, 'Marshies'],
+      [/\bcorn\s*chip\b/giu, 'Cornchip'],
+      [/\btoonies\b|\btonnies\b/giu, 'Toonies'],
+      [/\bo['’ ]?star\b/giu, "O'Star"]
     ];
     const extraBrands = ['Kinh Đô','Bibica','Hải Hà','Hữu Nghị','Tipo','Solite','Karo','Goute','Custas','Gery','Pocky','Pepero','Hello Panda','Alpenliebe','Mentos','Sugus','Skittles','Snickers','Fami','Dutch Lady','Fristi','KUN','Danisa','Toppo','Toonies','Swing','Cheetos','Doritos','Pringles','Toblerone','Kinder','Ferrero Rocher','Haribo','Trolli','Halls','Doublemint','Xylitol','Cool Air','Kopiko','Pepsi','Mirinda','Sprite','7Up','Fanta','Aquafina','Dasani','La Vie','Sting','Red Bull','C2','Vfresh','Nutifood','Vinasoy','Nesquik','Nestlé','Vissan','Đức Việt','Le Gourmet','Jinju'];
     for (const brand of extraBrands) PRODUCT_BRANDS.push([new RegExp('(?<![\\p{L}\\p{N}])'+brand+'(?![\\p{L}\\p{N}])','giu'),brand]);
@@ -552,6 +559,8 @@
         .replace(/^(?:x[uú]c x[ií]ch)\s+[dđ]\s*(?:²|2|[dđ])\s*Vissan\b/iu,'Xúc xích dinh dưỡng Vissan')
         .replace(/^(sữa\s+)m[i1]lo\b/iu,'$1Milo')
         .replace(/^(sữa\s+)y[o0]m[o0](?:s|5)t\b/iu,'$1Yomost')
+        .replace(/^(sữa chua\s+)vnm\b/iu,'$1Vinamilk')
+        .replace(/^(?:k[.\s-]*t[aâ]y)\s+/iu,'Khoai tây ')
         .replace(/^(bánh gạo\s+)an(?=\s|$)/iu,'$1An')
         .replace(/^(bánh\s+)bon\s+gà$/iu,'$1BON gà')
         .replace(/(\d+)\s*(gr|g|ml)\b/giu, (_, n, unit) => n + (unit.toLowerCase()==='ml'?'ml':'g'));
@@ -569,7 +578,7 @@
     const normalizeUnit = value => {
       const v = String(value ?? '').trim().toLocaleLowerCase('vi-VN');
       const aliases = { thung:'thùng', bich:'bịch', hop:'hộp', loc:'lốc', goi:'gói', vi:'vỉ', cai:'cái' };
-      return Object.hasOwn(aliases, v) ? aliases[v] : v;
+      return capitalizeFirst(Object.hasOwn(aliases, v) ? aliases[v] : v);
     };
     let header = {
       ...SUPPLIER_DEFAULT,
@@ -577,6 +586,11 @@
       titleEdited: false, periodTouched: false, onlyPeriod: false
     };
     let isScanning = false;
+    let batchController = null;
+    let scanNotice = '';
+    for (const id of ['pauseAdvanced','pauseSimple']) {
+      document.getElementById(id).onclick = () => batchController?.abort();
+    }
     let isAdding = 0, autoQueued = false, simpleMode = true;
     try { simpleMode = localStorage.getItem('cc_advanced_mode') !== '1'; } catch (_) {}
 
@@ -835,6 +849,13 @@
       });
     }
 
+    // Only a content identifier is stored with results, never the photo.
+    async function photoKey(file) {
+      if (!globalThis.crypto?.subtle || !file.arrayBuffer) return '';
+      const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+      return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
+    }
+
     async function addFiles(fileList) {
       const validFiles = Array.from(fileList || []).filter(
         (f) => f.type && f.type.startsWith('image/')
@@ -843,14 +864,33 @@
 
       isAdding++;
       updateSimpleStatus();
-      let addedCount = 0;
+      let addedCount = 0, reused = 0;
+      // Results from older versions only had a filename. Ask before matching those.
+      const oldFiles = new Set(groups.filter(g => !g.photoKey && g.imageId).map(g => g.source));
+      const matches = validFiles.filter(f => oldFiles.has(f.name));
+      const keepPrevious = matches.length && window.confirm(
+        matches.length + ' ảnh trùng tên với hóa đơn đã lưu trước khi cập nhật. Nếu đây là cùng lô ảnh, bấm OK để giữ kết quả cũ và chỉ quét ảnh còn thiếu. Bấm Hủy để đọc như ảnh mới.'
+      );
       for (const file of validFiles) {
-        const id = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        let id = uid();
         const name = file.name || `hoadon_${images.length + 1}.jpg`;
         try {
+          const key = await photoKey(file).catch(() => '');
           const compressed = await compressImageFile(file);
+          if (images.some(im => key ? im.key === key : im.base64 === compressed.base64)) {
+            reused++;
+            continue;
+          }
+          const previous = (key && groups.find(g => g.photoKey === key && g.imageId)) ||
+            (keepPrevious && groups.find(g => !g.photoKey && g.imageId && g.source === name));
+          if (previous) {
+            id = previous.imageId;
+            reused++;
+            if (key) groups.filter(g => g.imageId === id).forEach(g => {g.photoKey = key;});
+            if (images.some(img => img.id === id)) continue;
+          }
           images.push({
-            id,
+            id, key,
             name,
             dataUrl: compressed.dataUrl,
             details: compressed.details,
@@ -858,9 +898,9 @@
             mediaType: compressed.mediaType,
             origSize: compressed.origSize,
             compSize: compressed.compSize,
-            status: 'pending'
+            status: previous ? 'done' : 'pending'
           });
-          addedCount++;
+          if (!previous) addedCount++;
           appendLog(
             `Đã nén "${name}": ${fmtBytes(compressed.origSize)} → ${fmtBytes(compressed.compSize)} (${compressed.width}×${compressed.height}px)`
           );
@@ -872,6 +912,14 @@
       }
 
       isAdding--;
+      updateSimpleStatus();
+      if (reused) {
+        const note = 'Đã nhận ra ' + reused + ' ảnh trùng. Không cộng lại tiền.';
+        appendLog(note);
+        toast(note);
+        renderGroups();
+        saveData();
+      }
       if (addedCount > 0 && simpleMode) autoQueued = true;
       if (autoQueued) startAutoScan();
       updateSimpleStatus();
@@ -904,12 +952,13 @@
     function updateScanButtonText() {
       const total = images.length;
       const pending = images.filter((i) => i.status === 'pending' || i.status === 'error').length;
+      if (!total) scanNotice = '';
       if (isScanning) {
         $('btnScanText').textContent = 'Đang quét hóa đơn...';
       } else if (total === 0) {
         $('btnScanText').textContent = 'Quét Hóa Đơn';
       } else if (pending > 0) {
-        $('btnScanText').textContent = `Quét Hóa Đơn (${pending}/${total} ảnh chưa quét)`;
+        $('btnScanText').textContent = `Quét ${pending} ảnh còn lại (${total} ảnh đã chọn)`;
       } else {
         $('btnScanText').textContent = `Quét Lại Tất Cả (${total} ảnh)`;
       }
@@ -981,6 +1030,7 @@
         `Bạn muốn xóa toàn bộ ${images.length} ảnh hóa đơn đã tải lên?`,
         () => {
           images = [];
+          scanNotice = '';
           renderImages();
           renderGroups();
           toast('Đã xóa tất cả ảnh');
@@ -1042,44 +1092,36 @@
       return fallback;
     }
 
-    async function scanSingleImage(img, rescan = false) {
+    async function scanSingleImage(img, rescan = false, batchSignal, recovery = false) {
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      batchSignal?.throwIfAborted();
+      batchSignal?.addEventListener('abort', abort, {once:true});
+      const timeoutId = setTimeout(abort, 55000);
       let payload;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const controller = new AbortController();
-        let timeoutId;
-        try {
-          payload = await Promise.race([
-            (async () => {
-              const res = await fetch('/api/scan', {
-                method: 'POST',
-                cache: 'no-store',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ base64: img.base64, details: img.details, mediaType: img.mediaType, retry: rescan ? attempt === 0 : attempt > 0 }),
-                signal: controller.signal
-              });
-              const body = await res.json().catch(() => ({}));
-              if (!res.ok || !body.data) {
-                const err = new Error(body.error || `HTTP ${res.status}: máy chủ chưa trả dữ liệu OCR`);
-                err.permanent = [400, 401, 403, 405, 413].includes(res.status);
-                throw err;
-              }
-              return body;
-            })(),
-            new Promise((_, reject) => {
-              timeoutId = setTimeout(() => {
-                controller.abort();
-                reject(new Error('Máy chủ chưa phản hồi sau 55 giây'));
-              }, 55000);
-            })
-          ]);
-          break;
-        } catch (err) {
-          if (attempt === 1 || err.permanent) throw err;
-          appendLog(`↻ "${img.name}": ${err.message}. Tự kết nối lại và đổi model dự phòng...`);
-          await new Promise(resolve => setTimeout(resolve, 1500));
-        } finally {
-          clearTimeout(timeoutId);
+      try {
+        const res = await fetch('/api/scan', {
+          method: 'POST', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({base64:img.base64, details:img.details, mediaType:img.mediaType, retry:rescan, recovery}),
+          signal: controller.signal
+        });
+        payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.data) {
+          const error = new Error(payload?.error || 'Máy chủ chưa trả kết quả (' + res.status + ')');
+          error.stopBatch = payload?.stopBatch || [401,403].includes(res.status);
+          error.temporary = !error.stopBatch && [408,429,500,502,503,504].includes(res.status);
+          error.retryAfter = Number(payload?.retryAfter || res.headers.get('Retry-After')) || 10;
+          throw error;
         }
+      } catch (error) {
+        if (controller.signal.aborted || error instanceof TypeError) {
+          throw Object.assign(new Error('Kết nối bị gián đoạn.'), {temporary:true,retryAfter:10});
+        }
+        throw error;
+      } finally {
+        clearTimeout(timeoutId);
+        batchSignal?.removeEventListener('abort', abort);
       }
       if (Array.isArray(payload.warnings)) payload.warnings.forEach(w => appendLog(`⚠ ${img.name}: ${w}`));
       const parsed = payload.data;
@@ -1152,8 +1194,29 @@
       }
     }
 
+    function waitForService(seconds, signal) {
+      return new Promise(resolve => {
+        const until = Date.now() + seconds * 1000;
+        const finish = () => {
+          clearInterval(timer);
+          signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        const tick = () => {
+          const left = Math.ceil((until - Date.now()) / 1000);
+          if (left <= 0 || signal.aborted) return finish();
+          scanNotice = 'Dịch vụ đang bận. Tự thử lại sau ' + left + ' giây.';
+          $('progressLabel').textContent = scanNotice;
+          updateSimpleStatus();
+        };
+        const timer = setInterval(tick, 1000);
+        signal.addEventListener('abort', finish, {once:true});
+        tick();
+      });
+    }
+
     async function runScan(selectedIds = null) {
-      if (isScanning) return;
+      if (isScanning || isAdding) return;
       if (!images.length) {
         toast('Vui lòng tải ít nhất 1 ảnh hóa đơn!', 'warn');
         return;
@@ -1162,13 +1225,17 @@
       let targets = selectedIds ? images.filter(i => selectedIds.includes(i.id)) : images.filter((i) => i.status !== 'done');
       if (targets.length === 0) {
         if (simpleMode || selectedIds) return;
-        images.forEach((i) => (i.status = 'pending'));
+        if (!window.confirm('Quét lại tất cả ảnh đã có kết quả?')) return;
         targets = [...images];
       }
 
       const wasEmpty = groups.length === 0;
 
       isScanning = true;
+      scanNotice = '';
+      batchController = new AbortController();
+      const {signal} = batchController;
+      const paused = 'Đã tạm dừng. Bạn có thể quét tiếp các ảnh còn lại.';
       $('btnScan').disabled = true;
       updateScanButtonText();
 
@@ -1187,76 +1254,102 @@
       let successCount = 0;
       let totalAddedRows = 0;
 
-      for (let i = 0; i < targets.length; i++) {
-        const img = targets[i];
-        img.status = 'scanning';
-        renderImages();
-        progLabel.textContent = `Đang đọc ảnh ${i + 1}/${targets.length}: ${img.name}`;
-        appendLog(`[${i + 1}/${targets.length}] Đang gửi "${img.name}" (${fmtBytes(img.compSize)})...`);
+      try {
+        for (let i = 0; i < targets.length; i++) {
+          if (signal.aborted) { scanNotice = paused; break; }
+          const img = targets[i];
+          img.status = 'scanning';
+          renderImages();
+          progLabel.textContent = `Đang đọc ảnh ${i + 1}/${targets.length}: ${img.name}`;
+          appendLog(`[${i + 1}/${targets.length}] Đang gửi "${img.name}" (${fmtBytes(img.compSize)})...`);
 
-        try {
-          const prior = groups.filter(g => g.imageId === img.id);
-          const result = await scanSingleImage(img, prior.length > 0);
-          if (!result.groups.some(g => g.items.length)) throw new Error('Không đọc được mặt hàng; giữ kết quả cũ');
-          if (prior.length && prior.every(g => g.scannedTotal > 0 && !amountProblems(g).length) &&
-              result.groups.some(g => !(g.scannedTotal > 0) || amountProblems(g).length)) {
-            throw new Error('Kết quả mới không khớp tổng trên ảnh, giữ kết quả cũ');
+          try {
+            const prior = groups.filter(g => g.imageId === img.id);
+            let result;
+            try {
+              result = await scanSingleImage(img, prior.length > 0, signal);
+            } catch (error) {
+              if (signal.aborted || !error.temporary || error.retryAfter > 30 || !navigator.onLine) throw error;
+              appendLog(error.message + ' Sẽ tự thử lại một lần.');
+              await waitForService(Math.max(3,error.retryAfter), signal);
+              scanNotice = '';
+              progLabel.textContent = 'Đang thử lại ảnh ' + (i+1) + '/' + targets.length;
+              updateSimpleStatus();
+              result = await scanSingleImage(img, prior.length > 0, signal, true);
+            }
+            signal.throwIfAborted();
+            if (!result.groups.some(g => g.items.length)) throw new Error('Không đọc được mặt hàng; giữ kết quả cũ');
+            if (prior.length && prior.every(g => g.scannedTotal > 0 && !amountProblems(g).length) &&
+                result.groups.some(g => !(g.scannedTotal > 0) || amountProblems(g).length)) {
+              throw new Error('Kết quả mới không khớp tổng trên ảnh, giữ kết quả cũ');
+            }
+            const priorRows = prior.reduce((n,g)=>n+g.items.length,0);
+            if (priorRows && result.groups.reduce((n,g)=>n+g.items.length,0) < priorRows) throw new Error('Lần quét lại thiếu dòng; giữ kết quả cũ');
+            const before = groups.length;
+            groups = groups.filter((g) => g.imageId !== img.id);
+            if (groups.length < before) appendLog(`↳ Thay thế dữ liệu quét cũ của "${img.name}"`);
+
+            let added = 0;
+            result.groups.forEach((g) => {
+              if (!g.items.length) return;
+              groups.push({ id: uid(), date: g.date, source: img.name, imageId: img.id, photoKey: img.key, items: g.items, scannedTotal: g.scannedTotal, warnings: result.warnings });
+              added += g.items.length;
+              if (!g.date) appendLog(`⚠ "${img.name}": không đọc được ngày — hãy chọn ngày cho hóa đơn này`);
+            });
+            autofillHeader(result.meta);
+
+            img.status = 'done';
+            successCount++;
+            totalAddedRows += added;
+            appendLog(`✓ Hoàn tất "${img.name}" (+${added} dòng${result.model ? ` · ${result.model}` : ''})`);
+          } catch (err) {
+            if (signal.aborted || err.stopBatch || err.temporary) {
+              img.status = 'pending';
+              scanNotice = signal.aborted ? paused : err.stopBatch ? err.message :
+                !navigator.onLine ? 'Mất kết nối. Quét tiếp khi có mạng.' :
+                'Dịch vụ đang bận. Thử quét tiếp sau ' + (err.retryAfter || 15) + ' giây.';
+              appendLog(scanNotice);
+              break;
+            }
+            img.status = 'error';
+            appendLog(`✗ Lỗi "${img.name}": ${err.message}`);
           }
-          const priorRows = prior.reduce((n,g)=>n+g.items.length,0);
-          if (priorRows && result.groups.reduce((n,g)=>n+g.items.length,0) < priorRows) throw new Error('Lần quét lại thiếu dòng; giữ kết quả cũ');
-          const before = groups.length;
-          groups = groups.filter((g) => g.imageId !== img.id);
-          if (groups.length < before) appendLog(`↳ Thay thế dữ liệu quét cũ của "${img.name}"`);
 
-          let added = 0;
-          result.groups.forEach((g) => {
-            if (!g.items.length) return;
-            groups.push({ id: uid(), date: g.date, source: img.name, imageId: img.id, items: g.items, scannedTotal: g.scannedTotal, warnings: result.warnings });
-            added += g.items.length;
-            if (!g.date) appendLog(`⚠ "${img.name}": không đọc được ngày — hãy chọn ngày cho hóa đơn này`);
-          });
-          autofillHeader(result.meta);
+          const pct = Math.round(((i + 1) / targets.length) * 100);
+          progBar.style.width = `${pct}%`;
+          progPercent.textContent = `${pct}%`;
 
-          img.status = 'done';
-          successCount++;
-          totalAddedRows += added;
-          appendLog(`✓ Hoàn tất "${img.name}" (+${added} dòng${result.model ? ` · ${result.model}` : ''})`);
-        } catch (err) {
-          img.status = 'error';
-          appendLog(`✗ Lỗi "${img.name}": ${err.message}`);
-        }
-
-        const pct = Math.round(((i + 1) / targets.length) * 100);
-        progBar.style.width = `${pct}%`;
-        progPercent.textContent = `${pct}%`;
-
-        renderImages();
-        renderGroups();
-        saveData();
-      }
-
-      if (wasEmpty && groups.length && !header.periodTouched) {
-        const firstDate = groups.map((g) => g.date).filter(Boolean).sort()[0];
-        if (firstDate) {
-          header.period = firstDate.slice(0, 7);
-          if (!header.titleEdited) header.title = buildTitle();
-          fillHeaderInputs();
-          saveData();
+          saveData(true);
+          renderImages();
           renderGroups();
         }
-      }
 
-      isScanning = false;
-      $('btnScan').disabled = false;
-      updateScanButtonText();
-      progLabel.textContent = `Hoàn tất (${successCount}/${targets.length} ảnh thành công)`;
-      updateSimpleStatus();
-      if (autoQueued) startAutoScan();
-
-      if (successCount > 0) {
-        toast(`✓ Quét xong ${successCount}/${targets.length} ảnh (+${totalAddedRows} dòng)`, 'ok');
-      } else {
-        toast('Quét thất bại, vui lòng xem Nhật ký xử lý!', 'error');
+        if (wasEmpty && groups.length && !header.periodTouched) {
+          const firstDate = groups.map((g) => g.date).filter(Boolean).sort()[0];
+          if (firstDate) {
+            header.period = firstDate.slice(0, 7);
+            if (!header.titleEdited) header.title = buildTitle();
+            fillHeaderInputs();
+            saveData();
+            renderGroups();
+          }
+        }
+      } catch (error) {
+        scanNotice = 'Đã tạm dừng. Kết quả đã đọc vẫn được giữ.';
+        appendLog(error.message);
+      } finally {
+        if (signal.aborted) scanNotice = paused;
+        if (scanNotice) autoQueued = false;
+        for (const img of targets) if (img.status === 'scanning') img.status = 'pending';
+        batchController = null;
+        isScanning = false;
+        $('btnScan').disabled = false;
+        const summary = 'Đã đọc ' + successCount + '/' + targets.length + ' ảnh';
+        progLabel.textContent = scanNotice ? summary + '. ' + scanNotice : summary + ' · ' + totalAddedRows + ' dòng';
+        renderImages();
+        saveData(true);
+        toast(progLabel.textContent, scanNotice || successCount < targets.length ? 'warn' : 'ok');
+        if (autoQueued) startAutoScan();
       }
     }
     $('btnScan').addEventListener('click', () => runScan());
@@ -1306,16 +1399,21 @@
     }
 
     let saveTimer = null;
-    function saveData() {
+    function saveData(immediate = false) {
       clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
+      const persist = () => {
+        saveTimer = null;
         try {
           localStorage.setItem(DATA_STORAGE_KEY, JSON.stringify({ header, groups }));
         } catch (err) {
           console.warn('Không lưu được dữ liệu:', err);
+          toast('Không lưu được trên máy. Hãy xuất Excel trước khi đóng trang.', 'warn');
         }
-      }, 300);
+      };
+      if (immediate === true) persist();
+      else saveTimer = setTimeout(persist, 300);
     }
+    window.addEventListener('pagehide', () => { if (saveTimer) saveData(true); });
 
     function loadData() {
       try {
@@ -1833,7 +1931,9 @@
       $('simpleStatus').textContent=isAdding?'Đang chuẩn bị ảnh…':isScanning?'Đang đọc hóa đơn… ('+done+'/'+images.length+' ảnh xong)':failed?done+' ảnh đã đọc · '+failed+' ảnh cần quét lại':pending?pending+' ảnh chưa đọc':groups.length?groups.length+' hóa đơn đã lưu':'Chụp hoặc chọn ảnh để bắt đầu.';
       $('simpleTotal').textContent=fmtNum(groups.reduce((sum,g)=>sum+groupTotal(g),0))+' đ';
       const review=groups.filter(g=>amountProblems(g).length || (g.warnings||[]).length||g.items.some(it=>it.needsNameReview)||!g.date||(header.period&&g.date.slice(0,7)!==header.period)).length;
-      $('simpleWarning').textContent=review?review+' hóa đơn cần kiểm tra lại.':'';
+      $('simpleWarning').textContent=[scanNotice,review?review+' hóa đơn cần kiểm tra lại.':''].filter(Boolean).join(' ');
+      $('pauseSimple').hidden = $('pauseAdvanced').hidden = !isScanning;
+      $('simpleRetry').textContent = 'Quét tiếp ' + (pending + failed) + ' ảnh còn lại';
       $('simpleRetry').hidden=busy||!(failed||pending);
       $('simpleRescan').hidden=busy||!images.length;
       $('resultRescan').disabled=busy||!images.length;
@@ -1880,7 +1980,7 @@
     $('simpleExport').onclick=()=>$('btnExport').click();
     $('simpleClear').onclick=()=>{
       if(isScanning||isAdding||!window.confirm('Lập bảng mới? Hãy xuất Excel trước nếu cần giữ bảng cũ.'))return;
-      groups=[];images=[];header.periodTouched=false;autoQueued=false;renderImages();renderGroups();saveData();
+      groups=[];images=[];scanNotice='';header.periodTouched=false;autoQueued=false;renderImages();renderGroups();saveData();
     };
     loadData();
     applyMode();
