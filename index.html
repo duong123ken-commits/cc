@@ -505,7 +505,13 @@
       [/\bricheese\b/giu, 'Richeese'],
       [/\brichoco\b/giu, 'Richoco'],
       [/\bchupa[\s-]*chups?\b/giu, 'Chupa Chups'],
-      [/\bchoco[\s-]*pie\b/giu, 'Choco Pie'],
+      [/\bchoco[\s-]*pie\b/giu, 'ChocoPie'],
+      [/\b(?:vis[\s.-]*san|vissan)\b/giu, 'Vissan'],
+      [/\bc[\s.-]*g[\s.-]*h[\s.-]*l\b/giu, 'CGHL'],
+      [/\b(?:alpeliebe|alpenliebe|alpenlibe)\b/giu, 'Alpenliebe'],
+      [/\bblasto\b/giu, 'Blasto'],
+      [/\bmagic\b/giu, 'Magic'],
+      [/\bichi\b/giu, 'Ichi'],
       [/\boishi\b/giu, 'Oishi'],
       [/\borion\b/giu, 'Orion'],
       [/\blotte\b/giu, 'Lotte'],
@@ -542,6 +548,13 @@
       let name = String(value ?? '').normalize('NFC').trim().replace(/\s+/g, ' ');
       if (useLearned && learnedNames.has(productKey(name))) name = learnedNames.get(productKey(name));
       for (const [pattern, brand] of PRODUCT_BRANDS) name = name.replace(pattern, brand);
+      name = name.replace(/^x\s*\.?\s*x(?=\s)/iu,'Xúc xích')
+        .replace(/^(?:x[uú]c x[ií]ch)\s+[dđ]\s*(?:²|2|[dđ])\s*Vissan\b/iu,'Xúc xích dinh dưỡng Vissan')
+        .replace(/^(sữa\s+)m[i1]lo\b/iu,'$1Milo')
+        .replace(/^(sữa\s+)y[o0]m[o0](?:s|5)t\b/iu,'$1Yomost')
+        .replace(/^(bánh gạo\s+)an(?=\s|$)/iu,'$1An')
+        .replace(/^(bánh\s+)bon\s+gà$/iu,'$1BON gà')
+        .replace(/(\d+)\s*(gr|g|ml)\b/giu, (_, n, unit) => n + (unit.toLowerCase()==='ml'?'ml':'g'));
       name = name.replace(/(mực\s+)dento\b/giu, '$1Bento');
       name = name.replace(/^x\s*\.\s*x\s*\.?\s*/iu, 'Xúc xích ');
       if (/^xúc xích\b/iu.test(name)) {
@@ -555,8 +568,8 @@
     }
     const normalizeUnit = value => {
       const v = String(value ?? '').trim().toLocaleLowerCase('vi-VN');
-      const units = { 'kg':'Kg', 'hộp':'Hộp', 'bịch':'Bịch', 'thùng':'Thùng', 'vỉ':'Vỉ', 'vĩ':'Vĩ', 'gói':'Gói', 'chai':'Chai', 'lon':'Lon', 'cái':'Cái', 'lốc':'Lốc', 'túi':'Túi', 'bao':'Bao', 'hũ':'Hũ' };
-      return units[v] || capitalizeFirst(v);
+      const aliases = { thung:'thùng', bich:'bịch', hop:'hộp', loc:'lốc', goi:'gói', vi:'vỉ', cai:'cái' };
+      return Object.hasOwn(aliases, v) ? aliases[v] : v;
     };
     let header = {
       ...SUPPLIER_DEFAULT,
@@ -751,6 +764,27 @@
       }
     });
 
+    // Keep the original intact. Add detail views for portrait retail slips only.
+    function receiptDetails(canvas, budget) {
+      if (canvas.height < 900 || canvas.height < canvas.width * 1.1) return [];
+      const views = [];
+      for (const [top, bottom] of [[0.15, 0.53], [0.70, 0.89]]) {
+        const part = document.createElement('canvas');
+        const w = canvas.width, h = canvas.height * (bottom - top);
+        part.width = Math.min(1600, w);
+        part.height = Math.round(h * part.width / w);
+        const ctx = part.getContext('2d');
+        ctx.filter = 'grayscale(1) contrast(1.25)';
+        ctx.drawImage(canvas, 0, canvas.height * top, w, h, 0, 0, part.width, part.height);
+        const jpeg = part.toDataURL('image/jpeg', 0.88).split(',')[1];
+        if (jpeg && jpeg.length < Math.min(900000, budget)) {
+          views.push(jpeg);
+          budget -= jpeg.length;
+        }
+      }
+      return views;
+    }
+
     function compressImageFile(file) {
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -783,6 +817,7 @@
 
               resolve({
                 dataUrl,
+                details: receiptDetails(canvas, 3900000 - base64.length),
                 base64,
                 mediaType: 'image/jpeg',
                 origSize: file.size,
@@ -818,6 +853,7 @@
             id,
             name,
             dataUrl: compressed.dataUrl,
+            details: compressed.details,
             base64: compressed.base64,
             mediaType: compressed.mediaType,
             origSize: compressed.origSize,
@@ -1006,7 +1042,7 @@
       return fallback;
     }
 
-    async function scanSingleImage(img) {
+    async function scanSingleImage(img, rescan = false) {
       let payload;
       for (let attempt = 0; attempt < 2; attempt++) {
         const controller = new AbortController();
@@ -1018,7 +1054,7 @@
                 method: 'POST',
                 cache: 'no-store',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ base64: img.base64, mediaType: img.mediaType, retry: attempt > 0 }),
+                body: JSON.stringify({ base64: img.base64, details: img.details, mediaType: img.mediaType, retry: rescan ? attempt === 0 : attempt > 0 }),
                 signal: controller.signal
               });
               const body = await res.json().catch(() => ({}));
@@ -1065,12 +1101,11 @@
       if (!Array.isArray(rawItems)) rawItems = [];
 
       const items = rawItems
-        .filter((item) => item && (item.name || item.amount || item.price))
+        .filter(item => item && typeof item === 'object')
         .map((item) => {
-          const qty = parseSafeNumber(item.qty, 1) || 1;
-          const price = parseSafeNumber(item.price, 0);
-          const rawAmount = parseSafeNumber(item.amount, 0);
-          const finalPrice = price > 0 ? price : (rawAmount > 0 ? Math.round(rawAmount / qty) : 0);
+          const qty = parseSafeNumber(item.qty, '');
+          const finalPrice = parseSafeNumber(item.price, '');
+          const scannedAmount = parseSafeNumber(item.amount, null);
           return {
             id: uid(),
             date: toISODate(item.date) || invoiceDate,
@@ -1079,7 +1114,7 @@
             name: normalizeProductName(item.name),
             unit: normalizeUnit(item.unit),
             qty,
-            price: finalPrice
+            scannedAmount, price: finalPrice
           };
         });
 
@@ -1095,7 +1130,7 @@
         model: payload.model || '',
         warnings: Array.isArray(payload.warnings) ? payload.warnings : [],
         meta,
-        groups: [...byDate.entries()].map(([date, its]) => ({ date, items: its }))
+        groups: [...byDate.entries()].map(([date, its]) => ({ date, items: its, scannedTotal: byDate.size === 1 ? parseSafeNumber(parsed.invoiceTotal, null) : null }))
       };
     }
 
@@ -1160,9 +1195,14 @@
         appendLog(`[${i + 1}/${targets.length}] Đang gửi "${img.name}" (${fmtBytes(img.compSize)})...`);
 
         try {
-          const result = await scanSingleImage(img);
+          const prior = groups.filter(g => g.imageId === img.id);
+          const result = await scanSingleImage(img, prior.length > 0);
           if (!result.groups.some(g => g.items.length)) throw new Error('Không đọc được mặt hàng; giữ kết quả cũ');
-          const priorRows = groups.filter(g => g.imageId === img.id).reduce((n,g)=>n+g.items.length,0);
+          if (prior.length && prior.every(g => g.scannedTotal > 0 && !amountProblems(g).length) &&
+              result.groups.some(g => !(g.scannedTotal > 0) || amountProblems(g).length)) {
+            throw new Error('Kết quả mới không khớp tổng trên ảnh, giữ kết quả cũ');
+          }
+          const priorRows = prior.reduce((n,g)=>n+g.items.length,0);
           if (priorRows && result.groups.reduce((n,g)=>n+g.items.length,0) < priorRows) throw new Error('Lần quét lại thiếu dòng; giữ kết quả cũ');
           const before = groups.length;
           groups = groups.filter((g) => g.imageId !== img.id);
@@ -1171,7 +1211,7 @@
           let added = 0;
           result.groups.forEach((g) => {
             if (!g.items.length) return;
-            groups.push({ id: uid(), date: g.date, source: img.name, imageId: img.id, items: g.items, warnings: result.warnings });
+            groups.push({ id: uid(), date: g.date, source: img.name, imageId: img.id, items: g.items, scannedTotal: g.scannedTotal, warnings: result.warnings });
             added += g.items.length;
             if (!g.date) appendLog(`⚠ "${img.name}": không đọc được ngày — hãy chọn ngày cho hóa đơn này`);
           });
@@ -1289,7 +1329,7 @@
       header = { ...header, ...SUPPLIER_DEFAULT };
       header.customerShort = prior;
       header.customer = CUSTOMER_PREFIX + header.customerShort;
-      groups.forEach(g => (g.items || []).forEach(it => { if (/^xúc xích\s+đức\s+(?:heo\s+)?cao bồi$/iu.test(it.name)) { it.rawName = it.rawName || it.name; it.needsNameReview = true; } it.name = normalizeProductName(it.name); it.unit = normalizeUnit(it.unit); }));
+      groups.forEach(g => (g.items || []).forEach(it => { if (/^xúc xích\s+đức\s+(?:heo\s+)?cao bồi$/iu.test(it.name)) { it.rawName = it.rawName || it.name; it.needsNameReview = true; } it.name = normalizeProductName(it.name, false); it.unit = normalizeUnit(it.unit); }));
       if (!header.period) header.period = todayISO().slice(0, 7);
       header.titleEdited = false;
       header.title = buildTitle();
@@ -1364,6 +1404,19 @@
       });
     }
 
+    function amountProblems(g) {
+      const issues = [];
+      g.items.forEach((it,i) => {
+        if (!(it.qty > 0) || it.price === '' || it.price == null || it.price < 0)
+          issues.push('Dòng '+(i+1)+' thiếu hoặc sai số lượng, đơn giá');
+        else if (it.scannedAmount != null && itemAmount(it) !== it.scannedAmount)
+          issues.push('Dòng '+(i+1)+' tính ra '+fmtNum(itemAmount(it))+' đ, ảnh đọc được '+fmtNum(it.scannedAmount)+' đ');
+      });
+      if (g.scannedTotal > 0 && groupTotal(g) !== g.scannedTotal)
+        issues.push('Tổng lệch '+fmtNum(Math.abs(groupTotal(g)-g.scannedTotal))+' đ so với ảnh ('+fmtNum(g.scannedTotal)+' đ)');
+      return issues;
+    }
+
     function updateSummary() {
       const itemCount = groups.reduce((s, g) => s + g.items.length, 0);
       const total = groups.reduce((s, g) => s + groupTotal(g), 0);
@@ -1372,6 +1425,12 @@
       $('rowCountBadge').textContent = `${itemCount} dòng`;
       $('groupCountBadge').textContent = `${groups.length} hóa đơn`;
       groups.forEach((g) => {
+        const status = $('check-' + g.id);
+        if (status) {
+          const issues = amountProblems(g);
+          status.textContent = issues.join(' · ');
+          status.hidden = !issues.length;
+        }
         const el = $(`sub-${g.id}`);
         if (el) el.textContent = `${fmtNum(groupTotal(g))} đ`;
       });
@@ -1448,6 +1507,7 @@
             <div class="py-2 px-2.5 text-right">Thành tiền</div>
             <div class="py-2 text-center">Xóa</div>
           </div>
+          <div id="check-${g.id}" class="p-3 bg-red-50 text-red-800 font-semibold text-sm" role="status" hidden></div>
           <div class="g-items">${g.items.map((it, i) => itemRowHtml(it, i)).join('')}</div>
           ${g.items.length ? '' : '<div class="px-4 py-3 text-xs text-slate-400 border-t border-slate-200">Hóa đơn chưa có mặt hàng nào.</div>'}
           <div class="px-3 sm:px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -1468,6 +1528,7 @@
           g.date = e.target.value;
           saveData();
           updatePeriodWarning();
+          updateSimpleStatus();
         });
 
         card.querySelectorAll('.item-row').forEach((rowEl) => {
@@ -1479,7 +1540,7 @@
             inp.addEventListener('focus', () => { previous = inp.value; });
             inp.addEventListener('input', () => {
               const f = inp.dataset.field;
-              it[f] = (f === 'qty' || f === 'price') ? (Number(inp.value) || 0) : inp.value;
+              it[f] = (f === 'qty' || f === 'price') ? (inp.value === '' ? '' : Number(inp.value)) : inp.value;
               if (f === 'qty' || f === 'price') {
                 $(`amt-${it.id}`).textContent = fmtNum(itemAmount(it));
                 updateSummary();
@@ -1643,8 +1704,8 @@
         if (!g.items.length) return;
         const start = r;
         g.items.forEach((it, i) => {
-          const qty = Number(it.qty) || 0;
-          const price = Number(it.price) || 0;
+          const qty = it.qty === '' || it.qty == null ? null : Number(it.qty);
+          const price = it.price === '' || it.price == null ? null : Number(it.price);
           const amount = Math.round(qty * price * 100) / 100;
           grand += amount;
           const excelRow = r + 1;
@@ -1657,11 +1718,13 @@
           } else {
             put(r, 1, { t: 's', v: '', s: dateStyle });
           }
-          put(r, 2, { t: 's', v: normalizeProductName(it.name), s: cellStyle('left') });
+          put(r, 2, { t: 's', v: normalizeProductName(it.name, false), s: cellStyle('left') });
           put(r, 3, { t: 's', v: normalizeUnit(it.unit), s: cellStyle('left') });
-          put(r, 4, { t: 'n', v: qty, s: cellStyle('right') });
-          put(r, 5, { t: 'n', v: price, z: '#,##0', s: cellStyle('right', '#,##0') });
-          put(r, 6, { t: 'n', v: amount, f: `E${excelRow}*F${excelRow}`, z: '#,##0', s: cellStyle('right', '#,##0') });
+          put(r, 4, { t: qty == null ? 's' : 'n', v: qty ?? '', s: cellStyle('right') });
+          put(r, 5, { t: price == null ? 's' : 'n', v: price ?? '', z: '#,##0', s: cellStyle('right', '#,##0') });
+          if (qty == null || price == null) {
+            put(r, 6, { t:'str', v:'', f:`IF(COUNT(E${excelRow}:F${excelRow})=2,E${excelRow}*F${excelRow},"")`, s:cellStyle('right', '#,##0') });
+          } else put(r, 6, { t: 'n', v: amount, f: `E${excelRow}*F${excelRow}`, z: '#,##0', s: cellStyle('right', '#,##0') });
           r++;
         });
         if (r - start > 1) merges.push({ s: { r: start, c: 1 }, e: { r: r - 1, c: 1 } });
@@ -1707,7 +1770,6 @@
     $('btnExport').addEventListener('click', () => {
       if (isScanning || isAdding) return toast('Đang đọc hóa đơn, vui lòng đợi xong.');
       if (images.some(i=>i.status!=='done') && !window.confirm('Còn ảnh chưa đọc xong. Chỉ xuất hóa đơn đã đọc được?')) return;
-      if (groups.some(g=>(g.warnings||[]).length || g.items.some(it=>it.needsNameReview) || !g.date || (header.period && g.date.slice(0,7)!==header.period)) && !window.confirm('Có hóa đơn cần kiểm tra số liệu hoặc ngày. Bạn vẫn muốn xuất Excel?')) return;
       if (typeof XLSX === 'undefined') {
         toast('Thư viện xuất Excel chưa tải xong, vui lòng thử lại!', 'error');
         return;
@@ -1722,6 +1784,15 @@
         return;
       }
 
+      const concerns = list.flatMap((g,i) => {
+        const details = amountProblems(g);
+        if (!g.date || (header.period && g.date.slice(0,7)!==header.period)) details.push('kiểm tra ngày');
+        if (g.items.some(it=>it.needsNameReview)) details.push('kiểm tra tên hàng');
+        if (!details.length && g.warnings?.length) details.push(g.warnings[0]);
+        return details.length ? [(fmtDateVN(g.date) || 'HĐ '+(i+1)) + ' — ' + details.join(' · ')] : [];
+      });
+      if (concerns.length && !window.confirm(concerns.slice(0,3).join('\n') +
+        '\nCó ' + concerns.length + ' hóa đơn cần kiểm tra. Dòng thiếu số lượng hoặc đơn giá sẽ không tính vào tổng. Vẫn xuất Excel?')) return;
       try {
         syncCustomer(customerFromTitle(header.title) || header.customerShort);
         saveData();
@@ -1761,7 +1832,7 @@
       const busy=isScanning||isAdding>0;
       $('simpleStatus').textContent=isAdding?'Đang chuẩn bị ảnh…':isScanning?'Đang đọc hóa đơn… ('+done+'/'+images.length+' ảnh xong)':failed?done+' ảnh đã đọc · '+failed+' ảnh cần quét lại':pending?pending+' ảnh chưa đọc':groups.length?groups.length+' hóa đơn đã lưu':'Chụp hoặc chọn ảnh để bắt đầu.';
       $('simpleTotal').textContent=fmtNum(groups.reduce((sum,g)=>sum+groupTotal(g),0))+' đ';
-      const review=groups.filter(g=>(g.warnings||[]).length||g.items.some(it=>it.needsNameReview)||!g.date||(header.period&&g.date.slice(0,7)!==header.period)).length;
+      const review=groups.filter(g=>amountProblems(g).length || (g.warnings||[]).length||g.items.some(it=>it.needsNameReview)||!g.date||(header.period&&g.date.slice(0,7)!==header.period)).length;
       $('simpleWarning').textContent=review?review+' hóa đơn cần kiểm tra lại.':'';
       $('simpleRetry').hidden=busy||!(failed||pending);
       $('simpleRescan').hidden=busy||!images.length;
